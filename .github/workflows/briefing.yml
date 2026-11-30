@@ -1,0 +1,30 @@
+# [4회차] 매일 아침 출근길 브리핑을 슬랙으로 보내는 예약 작업 (GitHub Actions)
+# 위치: my_bot/.github/workflows/briefing.yml   (폴더 이름 .github 의 점까지 정확히!)
+name: morning-briefing
+
+on:
+  schedule:
+    # TODO(1): "월~금 오전 06:30 (한국 시간)" 이 되도록 cron 을 고치고, 바로 아래에
+    #          timezone: "Asia/Seoul"  한 줄을 추가하세요. (timezone 의 t 를 cron 의 c 와 같은 칸에)
+    #          순서: 분 시 일 월 요일   (요일: 0=일 1=월 ... 5=금 6=토)
+    - cron: "0 0 * * *"
+  workflow_dispatch:             # Actions 탭의 [Run workflow] 버튼으로 바로 실행해 보기
+
+jobs:
+  send:
+    runs-on: ubuntu-latest       # GitHub 이 빌려주는 리눅스 컴퓨터 (내 PC 가 꺼져 있어도 OK)
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6        # 1) 내 저장소 코드 내려받기
+      - uses: actions/setup-python@v6    # 2) 파이썬 설치
+        with:
+          python-version: "3.12"
+      - run: pip install requests python-dotenv   # 3) 라이브러리 설치
+      - run: python send_briefing.py              # 4) 브리핑 보내기
+        env:                                      # .env 대신 여기서 환경 변수를 넣어 줍니다
+          FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
+          # TODO(2): 위 줄과 같은 모양으로 KMA_SERVICE_KEY, SLACK_WEBHOOK_URL 두 줄을 추가하세요.
+          NX: ${{ vars.NX || '58' }}
+          NY: ${{ vars.NY || '125' }}
+          MY_BIRTHDAY: ${{ vars.MY_BIRTHDAY || '09-29' }}
+          MY_SYMBOLS: ${{ vars.MY_SYMBOLS || 'TSLA' }}
