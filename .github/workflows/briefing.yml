@@ -7,7 +7,8 @@ on:
     # TODO(1): "월~금 오전 06:30 (한국 시간)" 이 되도록 cron 을 고치고, 바로 아래에
     #          timezone: "Asia/Seoul"  한 줄을 추가하세요. (timezone 의 t 를 cron 의 c 와 같은 칸에)
     #          순서: 분 시 일 월 요일   (요일: 0=일 1=월 ... 5=금 6=토)
-    - cron: "0 0 * * *"
+    - cron: "30 6 * * 1-5"
+      timezone: "Asia/Seoul"
   workflow_dispatch:             # Actions 탭의 [Run workflow] 버튼으로 바로 실행해 보기
 
 jobs:
@@ -23,6 +24,8 @@ jobs:
       - run: python send_briefing.py              # 4) 브리핑 보내기
         env:                                      # .env 대신 여기서 환경 변수를 넣어 줍니다
           FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
+          KMA_SERVICE_KEY: ${{ secrets.KMA_SERVICE_KEY }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
           # TODO(2): 위 줄과 같은 모양으로 KMA_SERVICE_KEY, SLACK_WEBHOOK_URL 두 줄을 추가하세요.
           NX: ${{ vars.NX || '58' }}
           NY: ${{ vars.NY || '125' }}
