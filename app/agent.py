@@ -18,6 +18,7 @@ import requests
 
 from app.config import get_env
 from app.fortune import get_fortune
+from app.reminders import KST as _KST, add_reminders
 from app.stock import get_quote
 from app.weather import get_weather
 
@@ -50,6 +51,50 @@ TOOLS = [
     }},
 ]
 
+# ── 6회차: 일정 · 알람 도구 (슬랙 @멘션에서만 씀. 누구에게 · 어느 채널로 보낼지 알아야 해서 slack=(client, user_id, channel) 필요) ──
+REMINDER_TOOLS = [
+    {"type": "function", "function": {
+        "name": "add_schedule",
+        "description": "사용자의 약속 · 일정을 등록한다. 일정 2시간 전, 1시간 전, 30분 전에 지금 대화 중인 슬랙 채널로 알림이 간다.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "datetime": {"type": "string", "description": "일정 시각 (한국 시간) 'YYYY-MM-DD HH:MM' 24시간제. 예: 2026-12-05 18:30"},
+                "title": {"type": "string", "description": "일정 내용. 예: 강남역 저녁 약속"},
+            },
+            "required": ["datetime", "title"],
+        },
+    }},
+    {"type": "function", "function": {
+        "name": "add_alarm",
+        "description": "정해진 시각에 지금 대화 중인 슬랙 채널로 알람 한 번을 보낸다. '30분 뒤에 알려줘' 같은 요청에 쓴다.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "datetime": {"type": "string", "description": "알람 시각 (한국 시간) 'YYYY-MM-DD HH:MM' 24시간제"},
+                "memo": {"type": "string", "description": "알람 메모. 예: 빨래 꺼내기"},
+            },
+            "required": ["datetime"],
+        },
+    }},
+]
+
+
+def reminder_funcs(slack) -> dict:
+    """slack=(client, user_id, channel) 을 기억하는 일정 · 알람 도구 함수들."""
+    client, user_id, channel = slack
+
+    def when(args):
+        return datetime.strptime(str(args.get("datetime", "")), "%Y-%m-%d %H:%M").replace(tzinfo=_KST)
+
+    return {
+        "add_schedule": lambda args: {"result": add_reminders(client, user_id, channel, "schedule", when(args),
+                                                              str(args.get("title", "")))},
+        "add_alarm": lambda args: {"result": add_reminders(client, user_id, channel, "alarm", when(args),
+                                                           str(args.get("memo", "")))},
+    }
+
+
 # 도구 이름 → 실제 파이썬 함수 (args 는 AI 가 정한 인자 dict)
 TOOL_FUNCS = {
     "get_weather": lambda args: get_weather(),
@@ -59,10 +104,13 @@ TOOL_FUNCS = {
 
 
 def system_prompt() -> str:
-    """AI 에게 주는 규칙. 오늘 날짜는 AI 가 모르므로 직접 알려 줍니다."""
-    today = datetime.now(KST).strftime("%Y년 %m월 %d일")
-    return ("너는 슬랙의 출근길 브리핑 봇이야. 오늘은 " + today + "이야.\n"
+    """AI 에게 주는 규칙. 오늘 날짜와 지금 시각은 AI 가 모르므로 직접 알려 줍니다."""
+    now = datetime.now(KST)
+    today = now.strftime("%Y년 %m월 %d일") + " " + "월화수목금토일"[now.weekday()] + "요일"
+    return ("너는 슬랙의 출근길 브리핑 봇이야. 오늘은 " + today + "이고 지금은 " + now.strftime("%H:%M") + " (한국 시간)이야.\n"
             "날씨 · 주가 · 운세 질문은 반드시 도구를 불러서 확인한 뒤 답해.\n"
+            "약속 · 일정 등록은 add_schedule, 알람 · '몇 분 뒤 알려줘' 는 add_alarm 도구를 써. "
+            "'내일 저녁 7시' 처럼 말하면 위 날짜 기준으로 YYYY-MM-DD HH:MM 으로 바꿔서 넘겨.\n"
             "도구 결과에 없는 숫자는 절대 지어내지 마. 도구가 실패하면 모른다고 말해.\n"
             "답은 한국어로 2~3문장, 핵심 숫자를 포함해서 친절하게.")
 
@@ -103,9 +151,9 @@ def call_llm(messages: list[dict], tools: list[dict] | None = None) -> dict | No
         return None
 
 
-def run_tool(name: str, arguments: str | None) -> str:
+def run_tool(name: str, arguments: str | None, funcs: dict | None = None) -> str:
     """AI 가 고른 도구를 실제로 실행하고, 결과를 JSON 문자열로 돌려줍니다."""
-    func = TOOL_FUNCS.get(name)
+    func = (funcs or TOOL_FUNCS).get(name)
     if func is None:
         return json.dumps({"error": f"없는 도구: {name}"}, ensure_ascii=False)
     try:
@@ -123,12 +171,16 @@ def run_tool(name: str, arguments: str | None) -> str:
     return json.dumps(result, ensure_ascii=False)
 
 
-def ask(question: str, max_steps: int = 3) -> str:
-    """자유 질문 하나에 답합니다. 필요하면 도구를 여러 번 부를 수 있어요."""
+def ask(question: str, max_steps: int = 3, slack=None) -> str:
+    """자유 질문 하나에 답합니다. 필요하면 도구를 여러 번 부를 수 있어요.
+    slack=(client, user_id, channel) 을 넘기면 일정 · 알람 도구도 쓸 수 있어요. (6회차)"""
+    tools, funcs = TOOLS, TOOL_FUNCS
+    if slack is not None:
+        tools, funcs = TOOLS + REMINDER_TOOLS, {**TOOL_FUNCS, **reminder_funcs(slack)}
     messages = [{"role": "system", "content": system_prompt()},
                 {"role": "user", "content": question}]
     for _ in range(max_steps):                         # 무한 반복 방지
-        msg = call_llm(messages, TOOLS)
+        msg = call_llm(messages, tools)
         if msg is None:
             return "AI 응답을 받지 못했어요. 잠시 후 다시 물어봐 주세요."
         tool_calls = msg.get("tool_calls")
@@ -139,7 +191,7 @@ def ask(question: str, max_steps: int = 3) -> str:
         for tc in tool_calls:
             # TODO(4-2)
             messages.append({"role": "tool", "tool_call_id": tc["id"],
-                             "content": run_tool(tc["function"]["name"], tc["function"].get("arguments"))})
+                             "content": run_tool(tc["function"]["name"], tc["function"].get("arguments"), funcs)})
     return "질문이 복잡해서 답을 끝내지 못했어요. 조금 더 짧게 물어봐 주세요."
 
 
