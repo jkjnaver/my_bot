@@ -1,0 +1,261 @@
+"""
+[6회차] 일정 · 알람 알림 모듈 (슬랙 '예약 메시지' chat.scheduleMessage 사용)
+
+핵심 아이디어:
+    "그 시간이 되면 보내 줘" 를 내 PC 가 기억하는 게 아니라 '슬랙 서버'에 맡깁니다.
+    → bot.py 를 끄거나 PC 를 꺼도, 예약해 둔 알림은 슬랙이 정해진 시각에 DM 으로 보내 줍니다.
+
+/schedule 내일 18:30 강남역 저녁 약속   → 2시간 전 · 1시간 전 · 30분 전 알림 3개 예약
+/alarm 07:30 기상                      → 그 시각에 알림 1개 예약
+/alarm 30분 후 빨래 꺼내기              → 지금부터 30분 뒤 알림
+/schedule 목록                          → 예약된 알림 보기
+/schedule 취소 a1b2                     → #a1b2 묶음의 알림 모두 취소
+
+실행해 보기 (슬랙 없이 시간 해석만):  python -m app.reminders "내일 오후 6시 반 저녁 약속"
+"""
+import logging
+import re
+import secrets
+import sys
+from datetime import datetime, timedelta, timezone
+
+log = logging.getLogger(__name__)
+KST = timezone(timedelta(hours=9))               # 한국 시간 (UTC+9). 슬랙은 '유닉스 시간(초)' 으로 받습니다.
+
+SCHEDULE_OFFSETS = [120, 60, 30]                 # 일정 알림: 몇 분 전에 보낼지 (2시간, 1시간, 30분)
+MIN_LEAD = timedelta(seconds=30)                 # 너무 임박한 알림은 예약하지 않음 (슬랙이 time_in_past 로 거절)
+MAX_AHEAD = timedelta(days=120)                  # 슬랙 예약 메시지는 120일 뒤까지만 가능
+WEEKDAYS = "월화수목금토일"
+GROUP_ID = re.compile(r"`#([0-9a-f]{4})`")       # 알림 메시지 끝에 붙이는 묶음 번호  예) `#a1b2`
+
+
+# ─────────────────────────── 1. 글자 → 시각 (KST) ───────────────────────────
+RELATIVE = re.compile(r"^(\d+)\s*(분|시간)\s*(후|뒤)?\s*")
+DAY_WORD = re.compile(r"^(오늘|내일|모레)\s*")
+FULL_DATE = re.compile(r"^(\d{4})[-./](\d{1,2})[-./](\d{1,2})\s*")
+SHORT_DATE = re.compile(r"^(\d{1,2})[/.-](\d{1,2})(?!\d)\s*")
+KOREAN_DATE = re.compile(r"^(\d{1,2})\s*월\s*(\d{1,2})\s*일\s*")
+CLOCK = re.compile(r"^(오전|오후)?\s*(\d{1,2}):(\d{2})\s*")
+KOREAN_CLOCK = re.compile(r"^(오전|오후)?\s*(\d{1,2})\s*시\s*(?:(\d{1,2})\s*분|(반))?\s*")
+
+
+def now_kst() -> datetime:
+    return datetime.now(KST)
+
+
+def parse_when(text: str, now: datetime | None = None) -> tuple[datetime, str] | None:
+    """'내일 18:30 강남역 저녁' → (2026-12-03 18:30 KST, '강남역 저녁').  못 알아들으면 None.
+
+    순서: [상대시간] 또는 [날짜(생략 가능)] + [시각] + 나머지는 '내용'
+    """
+    now = now or now_kst()
+    text = (text or "").strip()
+
+    m = RELATIVE.match(text)                     # 30분 후 / 2시간 뒤
+    if m:
+        amount = int(m.group(1))
+        delta = timedelta(minutes=amount) if m.group(2) == "분" else timedelta(hours=amount)
+        return (now + delta).replace(second=0, microsecond=0), text[m.end():].strip()
+
+    # 1) 날짜 (없으면 None)
+    day, rest, year_given = None, text, False
+    if m := DAY_WORD.match(rest):
+        day = (now + timedelta(days=["오늘", "내일", "모레"].index(m.group(1)))).date()
+    elif m := FULL_DATE.match(rest):
+        y, mo, d = map(int, m.groups())
+        day, year_given = _safe_date(y, mo, d), True
+    elif (m := KOREAN_DATE.match(rest)) or (m := SHORT_DATE.match(rest)):
+        mo, d = map(int, m.groups())
+        day = _safe_date(now.year, mo, d)
+    if m and day is None:                        # 13월 40일 같은 날짜
+        return None
+    if day is not None:
+        rest = rest[m.end():]
+
+    # 2) 시각 (꼭 있어야 함)
+    if m := CLOCK.match(rest):
+        ampm, hour, minute = m.group(1), int(m.group(2)), int(m.group(3))
+    elif m := KOREAN_CLOCK.match(rest):
+        ampm, hour = m.group(1), int(m.group(2))
+        minute = 30 if m.group(4) else int(m.group(3) or 0)
+    else:
+        return None
+    if ampm == "오후" and hour < 12:
+        hour += 12
+    elif ampm == "오전" and hour == 12:
+        hour = 0
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return None
+    rest = rest[m.end():].strip()
+
+    # 3) 날짜 + 시각 합치기 (날짜를 안 쓰면 '오늘', 이미 지났으면 '내일')
+    when = datetime.combine(day or now.date(), datetime.min.time(), KST).replace(hour=hour, minute=minute)
+    if when <= now:
+        if day is None:
+            when += timedelta(days=1)            # /alarm 07:00 을 저녁에 치면 → 내일 아침 7시
+        elif not year_given and when.date() < now.date():
+            when = when.replace(year=when.year + 1)  # 1/5 를 12월에 치면 → 내년 1월 5일
+    return when, rest
+
+
+def _safe_date(y: int, mo: int, d: int):
+    try:
+        return datetime(y, mo, d).date()
+    except ValueError:
+        return None
+
+
+def fmt(when: datetime) -> str:
+    """2026-12-05 18:30 → '12월 5일(토) 18:30'"""
+    when = when.astimezone(KST)
+    return f"{when.month}월 {when.day}일({WEEKDAYS[when.weekday()]}) {when:%H:%M}"
+
+
+def offset_label(minutes: int) -> str:
+    """120 → '2시간 전',  30 → '30분 전'"""
+    return f"{minutes // 60}시간 전" if minutes % 60 == 0 else f"{minutes}분 전"
+
+
+# ─────────────────────────── 2. 어떤 알림을 언제 보낼지 (계획) ───────────────────────────
+def plan_schedule(title: str, when: datetime, gid: str, now: datetime | None = None) -> list[tuple[datetime, str]]:
+    """일정 하나 → [(보낼 시각, 메시지), ...]  이미 지난 알림(예: 1시간 뒤 약속의 2시간 전)은 빼요."""
+    now = now or now_kst()
+    plan = []
+    for minutes in SCHEDULE_OFFSETS:
+        post_at = when - timedelta(minutes=minutes)
+        if post_at - now >= MIN_LEAD:
+            text = f"📅 *일정 {offset_label(minutes)}* 알림\n> {title}\n> {fmt(when)}  `#{gid}`"
+            plan.append((post_at, text))
+    return plan
+
+
+def plan_alarm(memo: str, when: datetime, gid: str, now: datetime | None = None) -> list[tuple[datetime, str]]:
+    now = now or now_kst()
+    if when - now < MIN_LEAD:
+        return []
+    return [(when, f"⏰ *알람* {when:%H:%M}\n> {memo or '설정한 알람 시간이에요!'}\n> {fmt(when)}  `#{gid}`")]
+
+
+# ─────────────────────────── 3. 슬랙에 예약 / 조회 / 취소 ───────────────────────────
+def dm_channel(client, user_id: str) -> str:
+    """나와 봇의 1:1 대화방(DM) ID (D로 시작) 를 엽니다. 스코프 im:write 필요."""
+    return client.conversations_open(users=user_id)["channel"]["id"]
+
+
+def new_group_id() -> str:
+    return secrets.token_hex(2)                  # 'a1b2' 처럼 4글자. 취소할 때 이 번호를 씁니다.
+
+
+def add_reminders(client, user_id: str, kind: str, when: datetime, title: str) -> str:
+    """kind: 'schedule' 또는 'alarm'.  슬랙에 예약하고, 사용자에게 보여 줄 결과 문장을 돌려줍니다."""
+    now = now_kst()
+    label = "일정" if kind == "schedule" else "알람"
+    if when - now > MAX_AHEAD:
+        return f"슬랙 예약 알림은 120일 뒤까지만 가능해요. ({fmt(when)})"
+    if kind == "schedule" and not title:
+        return "일정 내용을 적어 주세요. 예) /schedule 내일 18:30 강남역 저녁 약속"
+
+    gid = new_group_id()
+    plan = (plan_schedule if kind == "schedule" else plan_alarm)(title, when, gid, now)
+    if not plan:
+        return f"{fmt(when)} 은(는) 이미 지났거나 너무 가까워서 보낼 {label} 알림이 없어요."
+
+    channel = dm_channel(client, user_id)
+    done = []
+    for post_at, text in plan:
+        client.chat_scheduleMessage(channel=channel, post_at=int(post_at.timestamp()), text=text)
+        done.append(f"{post_at:%H:%M}")
+    log.info("%s 예약: #%s %s (%d개)", label, gid, fmt(when), len(done))
+
+    head = f"✅ {label} 등록 완료 `#{gid}`\n> {title or '(메모 없음)'}\n> {fmt(when)}\n"
+    if kind == "schedule":
+        skipped = len(SCHEDULE_OFFSETS) - len(done)
+        tail = f"알림 {len(done)}개를 DM 으로 보낼게요: {', '.join(done)}"
+        if skipped:
+            tail += f"  (이미 지난 알림 {skipped}개는 건너뜀)"
+    else:
+        tail = f"{done[0]} 에 DM 으로 알려 드릴게요."
+    return head + tail + f"\n취소: `/schedule 취소 {gid}`"
+
+
+def list_reminders(client, user_id: str) -> str:
+    """예약된 알림을 #묶음 별로 정리해서 보여 줍니다."""
+    channel = dm_channel(client, user_id)
+    items = client.chat_scheduledMessages_list(channel=channel).get("scheduled_messages", [])
+    groups: dict[str, dict] = {}
+    for item in sorted(items, key=lambda x: x["post_at"]):
+        text = item.get("text", "")
+        m = GROUP_ID.search(text)
+        gid = m.group(1) if m else item["id"][-4:]
+        lines = text.split("\n")
+        g = groups.setdefault(gid, {"title": lines[1].lstrip("> ") if len(lines) > 1 else text,
+                                    "when": lines[2].lstrip("> ").split("  `")[0] if len(lines) > 2 else "",
+                                    "kind": "⏰" if text.startswith("⏰") else "📅", "times": []})
+        g["times"].append(datetime.fromtimestamp(item["post_at"], KST).strftime("%m/%d %H:%M"))
+    if not groups:
+        return "예약된 일정 · 알람이 없어요."
+    rows = [f"{g['kind']} `#{gid}` *{g['title']}* ({g['when']}) → 알림 {', '.join(g['times'])}"
+            for gid, g in groups.items()]
+    return "예약된 알림 목록\n" + "\n".join(rows) + "\n취소: `/schedule 취소 번호`"
+
+
+def cancel_reminders(client, user_id: str, gid: str) -> str:
+    gid = gid.strip().lstrip("#").lower()
+    channel = dm_channel(client, user_id)
+    items = client.chat_scheduledMessages_list(channel=channel).get("scheduled_messages", [])
+    targets = [i for i in items if f"`#{gid}`" in i.get("text", "")]
+    if not gid or not targets:
+        return f"`#{gid}` 번호의 예약을 찾지 못했어요. `/schedule 목록` 으로 번호를 확인하세요."
+    deleted = 0
+    for item in targets:
+        try:
+            client.chat_deleteScheduledMessage(channel=channel, scheduled_message_id=item["id"])
+            deleted += 1
+        except Exception as e:  # noqa: BLE001 - 1분 안에 보내질 알림은 슬랙이 취소를 거절합니다
+            log.warning("취소 실패 %s: %s", item["id"], e)
+    msg = f"🗑️ `#{gid}` 알림 {deleted}개를 취소했어요."
+    if deleted < len(targets):
+        msg += f" ({len(targets) - deleted}개는 1분 안에 보내질 예정이라 취소하지 못했어요)"
+    return msg
+
+
+# ─────────────────────────── 4. 슬래시 명령 한 줄 처리 ───────────────────────────
+HELP = {
+    "schedule": ("사용법\n"
+                 "• `/schedule 내일 18:30 강남역 저녁 약속` → 2시간·1시간·30분 전에 DM 알림\n"
+                 "• `/schedule 12/24 오후 7시 크리스마스 파티`  • `/schedule 2026-12-31 23:00 카운트다운`\n"
+                 "• `/schedule 목록`   • `/schedule 취소 a1b2`"),
+    "alarm": ("사용법\n"
+              "• `/alarm 07:30 기상` → 그 시각에 DM 알림 (지난 시각이면 내일)\n"
+              "• `/alarm 30분 후 빨래 꺼내기`   • `/alarm 내일 오전 9시 회의 자료 보내기`\n"
+              "• `/alarm 목록`   • `/alarm 취소 a1b2`"),
+}
+
+
+def handle_command(client, user_id: str, kind: str, text: str | None) -> str:
+    """/schedule · /alarm 에 들어온 글자를 보고 등록 / 목록 / 취소 중 하나를 실행합니다."""
+    text = (text or "").strip()
+    first, _, rest = text.partition(" ")
+    if first in ("", "도움말", "help"):
+        return HELP[kind]
+    if first in ("목록", "list"):
+        return list_reminders(client, user_id)
+    if first in ("취소", "cancel"):
+        return cancel_reminders(client, user_id, rest)
+    parsed = parse_when(text)
+    if parsed is None:
+        return "날짜 · 시간을 알아듣지 못했어요.\n" + HELP[kind]
+    when, title = parsed
+    return add_reminders(client, user_id, kind, when, title)
+
+
+if __name__ == "__main__":
+    sample = " ".join(sys.argv[1:]) or "내일 오후 6시 반 강남역 저녁 약속"
+    result = parse_when(sample)
+    if result is None:
+        print("해석 실패:", sample)
+    else:
+        when, title = result
+        print(f"시각: {fmt(when)}  /  내용: {title!r}")
+        for post_at, text in plan_schedule(title, when, "test"):
+            print(f"  - {fmt(post_at)} 에 보낼 알림: {text.splitlines()[0]}")
