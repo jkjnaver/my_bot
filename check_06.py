@@ -37,9 +37,6 @@ class FakeSlack:
     def __init__(self):
         self.scheduled = []
 
-    def conversations_open(self, users):
-        return {"channel": {"id": "D" + users}}
-
     def chat_scheduleMessage(self, channel, post_at, text):
         item = {"id": f"Q{len(self.scheduled):04d}", "channel_id": channel, "post_at": post_at, "text": text}
         self.scheduled.append(item)
@@ -76,48 +73,49 @@ def mission_parse():
 
 def mission_plan():
     print("\n── 2. 알림 계획 ──")
-    plan = r.plan_schedule("저녁", at(2026, 12, 2, 19, 0), "abcd", NOW)
+    plan = r.plan_schedule("U1", "저녁", at(2026, 12, 2, 19, 0), "abcd", NOW)
     times = [p[0] for p in plan]
     check("19:00 일정 → 17:00, 18:00, 18:30 알림 3개",
           times == [at(2026, 12, 2, 17, 0), at(2026, 12, 2, 18, 0), at(2026, 12, 2, 18, 30)], f"지금: {times}")
-    check("알림 문구에 '2시간 전' 과 묶음 번호 `#abcd`",
-          "2시간 전" in plan[0][1] and "`#abcd`" in plan[0][1], plan[0][1])
-    plan = r.plan_schedule("회의", at(2026, 12, 2, 15, 0), "abcd", NOW)
+    check("알림 문구: @나 멘션 + '2시간 전' + 묶음 번호 `#abcd`",
+          plan[0][1].startswith("<@U1>") and "2시간 전" in plan[0][1] and "`#abcd`" in plan[0][1], plan[0][1])
+    plan = r.plan_schedule("U1", "회의", at(2026, 12, 2, 15, 0), "abcd", NOW)
     check("15:00 일정(1시간 뒤) → 이미 지난 2시간·1시간 전은 빼고 14:30 만",
           [p[0] for p in plan] == [at(2026, 12, 2, 14, 30)], f"지금: {[p[0] for p in plan]}")
-    check("알람 → 그 시각에 1개", len(r.plan_alarm("기상", at(2026, 12, 3, 7, 0), "abcd", NOW)) == 1)
+    check("알람 → 그 시각에 1개", len(r.plan_alarm("U1", "기상", at(2026, 12, 3, 7, 0), "abcd", NOW)) == 1)
 
 
 def mission_slack():
-    print("\n── 3. 가짜 슬랙에 예약 · 목록 · 취소 ──")
+    print("\n── 3. 가짜 슬랙(#test1)에 예약 · 목록 · 취소 ──")
     slack = FakeSlack()
     with patch.object(r, "now_kst", lambda: NOW):
-        out = r.handle_command(slack, "U1", "schedule", "내일 18:30 강남역 저녁 약속")
+        out = r.handle_command(slack, "U1", "C_TEST1", "schedule", "내일 18:30 강남역 저녁 약속")
         check("/schedule 등록 → 예약 메시지 3개", len(slack.scheduled) == 3, f"지금 {len(slack.scheduled)}개 / {out}")
-        check("DM 채널(D…)로 예약", all(i["channel_id"] == "DU1" for i in slack.scheduled))
+        check("명령을 친 채널(#test1)로 예약", all(i["channel_id"] == "C_TEST1" for i in slack.scheduled))
         check("post_at 은 유닉스 시간(초, 정수)",
               slack.scheduled[0]["post_at"] == int(at(2026, 12, 3, 16, 30).timestamp()),
               f"지금: {slack.scheduled[0]['post_at']}")
         gid = r.GROUP_ID.search(slack.scheduled[0]["text"]).group(1)
         check("등록 답장에 취소 번호 안내", gid in out and "취소" in out, out)
 
-        r.handle_command(slack, "U1", "alarm", "30분 후 빨래 꺼내기")
+        r.handle_command(slack, "U1", "C_TEST1", "alarm", "30분 후 빨래 꺼내기")
         check("/alarm 등록 → 1개 더 (총 4개)", len(slack.scheduled) == 4)
+        r.handle_command(slack, "U2", "C_TEST1", "alarm", "1시간 후 친구 알람")
 
-        listing = r.handle_command(slack, "U1", "schedule", "목록")
-        check("목록: 일정 · 알람 두 묶음", listing.count("`#") == 2 and "강남역" in listing and "빨래" in listing,
-              listing)
+        listing = r.handle_command(slack, "U1", "C_TEST1", "schedule", "목록")
+        check("목록: 내 일정 · 알람 두 묶음만 (다른 사람 알람은 안 보임)",
+              listing.count("`#") == 2 and "강남역" in listing and "빨래" in listing and "친구" not in listing, listing)
 
-        out = r.handle_command(slack, "U1", "schedule", f"취소 {gid}")
-        check("취소: 그 일정 알림 3개만 삭제 (알람 1개 남음)", len(slack.scheduled) == 1 and "3개" in out, out)
-        out = r.handle_command(slack, "U1", "schedule", "취소 zzzz")
+        out = r.handle_command(slack, "U1", "C_TEST1", "schedule", f"취소 {gid}")
+        check("취소: 그 일정 알림 3개만 삭제 (내 알람 1개 + 친구 알람 1개 남음)", len(slack.scheduled) == 2 and "3개" in out, out)
+        out = r.handle_command(slack, "U1", "C_TEST1", "schedule", "취소 zzzz")
         check("없는 번호 취소 → 안내", "찾지 못했" in out, out)
 
-        out = r.handle_command(slack, "U1", "schedule", "")
+        out = r.handle_command(slack, "U1", "C_TEST1", "schedule", "")
         check("빈 명령 → 사용법", "사용법" in out, out)
-        out = r.handle_command(slack, "U1", "schedule", "내일 저녁")
+        out = r.handle_command(slack, "U1", "C_TEST1", "schedule", "내일 저녁")
         check("시간 없음 → 알아듣지 못했어요", "알아듣지" in out, out)
-        out = r.handle_command(slack, "U1", "schedule", "2027-06-01 10:00 너무 먼 일정")
+        out = r.handle_command(slack, "U1", "C_TEST1", "schedule", "2027-06-01 10:00 너무 먼 일정")
         check("120일 넘음 → 거절", "120일" in out, out)
 
 
@@ -139,10 +137,11 @@ def mission_agent():
         return replies[len(seen_tools) - 1]
 
     with patch.object(agent, "call_llm", fake_llm), patch.object(r, "now_kst", lambda: NOW):
-        answer = agent.ask("내일 저녁 7시 저녁 약속 잡아줘", slack=(slack, "U1"))
+        answer = agent.ask("내일 저녁 7시 저녁 약속 잡아줘", slack=(slack, "U1", "C_TEST1"))
     check("slack 을 주면 add_schedule · add_alarm 도구도 AI 에게 전달",
           seen_tools and {"add_schedule", "add_alarm"} <= set(seen_tools[0]), f"지금: {seen_tools}")
-    check("AI 가 고른 add_schedule → 슬랙 예약 3개", len(slack.scheduled) == 3, f"지금 {len(slack.scheduled)}개")
+    check("AI 가 고른 add_schedule → 그 채널에 예약 3개",
+          len(slack.scheduled) == 3 and slack.scheduled[0]["channel_id"] == "C_TEST1", f"지금 {slack.scheduled}")
     check("최종 답장", "등록" in answer, answer)
 
     seen_tools.clear()

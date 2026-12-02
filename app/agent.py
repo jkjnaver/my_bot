@@ -51,11 +51,11 @@ TOOLS = [
     }},
 ]
 
-# ── 6회차: 일정 · 알람 도구 (슬랙 @멘션에서만 씀. 누구에게 보낼지 알아야 해서 slack=(client, user_id) 필요) ──
+# ── 6회차: 일정 · 알람 도구 (슬랙 @멘션에서만 씀. 누구에게 · 어느 채널로 보낼지 알아야 해서 slack=(client, user_id, channel) 필요) ──
 REMINDER_TOOLS = [
     {"type": "function", "function": {
         "name": "add_schedule",
-        "description": "사용자의 약속 · 일정을 등록한다. 일정 2시간 전, 1시간 전, 30분 전에 슬랙 DM 으로 알림이 간다.",
+        "description": "사용자의 약속 · 일정을 등록한다. 일정 2시간 전, 1시간 전, 30분 전에 지금 대화 중인 슬랙 채널로 알림이 간다.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -67,7 +67,7 @@ REMINDER_TOOLS = [
     }},
     {"type": "function", "function": {
         "name": "add_alarm",
-        "description": "정해진 시각에 슬랙 DM 으로 알람 한 번을 보낸다. '30분 뒤에 알려줘' 같은 요청에 쓴다.",
+        "description": "정해진 시각에 지금 대화 중인 슬랙 채널로 알람 한 번을 보낸다. '30분 뒤에 알려줘' 같은 요청에 쓴다.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -81,16 +81,16 @@ REMINDER_TOOLS = [
 
 
 def reminder_funcs(slack) -> dict:
-    """slack=(client, user_id) 를 기억하는 일정 · 알람 도구 함수들."""
-    client, user_id = slack
+    """slack=(client, user_id, channel) 을 기억하는 일정 · 알람 도구 함수들."""
+    client, user_id, channel = slack
 
     def when(args):
         return datetime.strptime(str(args.get("datetime", "")), "%Y-%m-%d %H:%M").replace(tzinfo=_KST)
 
     return {
-        "add_schedule": lambda args: {"result": add_reminders(client, user_id, "schedule", when(args),
+        "add_schedule": lambda args: {"result": add_reminders(client, user_id, channel, "schedule", when(args),
                                                               str(args.get("title", "")))},
-        "add_alarm": lambda args: {"result": add_reminders(client, user_id, "alarm", when(args),
+        "add_alarm": lambda args: {"result": add_reminders(client, user_id, channel, "alarm", when(args),
                                                            str(args.get("memo", "")))},
     }
 
@@ -173,7 +173,7 @@ def run_tool(name: str, arguments: str | None, funcs: dict | None = None) -> str
 
 def ask(question: str, max_steps: int = 3, slack=None) -> str:
     """자유 질문 하나에 답합니다. 필요하면 도구를 여러 번 부를 수 있어요.
-    slack=(client, user_id) 를 넘기면 일정 · 알람 도구도 쓸 수 있어요. (6회차)"""
+    slack=(client, user_id, channel) 을 넘기면 일정 · 알람 도구도 쓸 수 있어요. (6회차)"""
     tools, funcs = TOOLS, TOOL_FUNCS
     if slack is not None:
         tools, funcs = TOOLS + REMINDER_TOOLS, {**TOOL_FUNCS, **reminder_funcs(slack)}

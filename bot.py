@@ -5,8 +5,8 @@
 /stock TSLA                    → 2회차 주가 답장 (그대로)
 /briefing                      → 4회차 출근길 브리핑 (그대로)
 @봇 오늘 우산 필요해?           → 5회차 AI 답장 (스레드로)
-/schedule 내일 18:30 저녁 약속  → 6회차 일정 등록: 2시간·1시간·30분 전 DM 알림
-/alarm 07:30 기상               → 6회차 알람: 그 시각에 DM 알림
+/schedule 내일 18:30 저녁 약속  → 6회차 일정 등록: 2시간·1시간·30분 전에 그 채널로 알림
+/alarm 07:30 기상               → 6회차 알람: 그 시각에 그 채널로 알림
 """
 import re
 import sys
@@ -45,7 +45,7 @@ def schedule_command(ack, respond, command, client):
     """/schedule : 일정 등록 · 목록 · 취소.  client 는 Bolt 가 넣어 주는 슬랙 API 도구입니다."""
     ack()  # 1. 3초 안에 수신 확인
     try:
-        respond(handle_command(client, command["user_id"], "schedule", command.get("text")))
+        respond(handle_command(client, command["user_id"], command["channel_id"], "schedule", command.get("text")))
     except Exception as e:  # noqa: BLE001 - 슬랙 오류(스코프 누락 등)를 사용자에게 알려 줍니다
         respond(f"일정 처리 중 오류가 났어요: {slack_error(e)}")
 
@@ -54,15 +54,18 @@ def alarm_command(ack, respond, command, client):
     """/alarm : 알람 등록 · 목록 · 취소."""
     ack()
     try:
-        respond(handle_command(client, command["user_id"], "alarm", command.get("text")))
+        respond(handle_command(client, command["user_id"], command["channel_id"], "alarm", command.get("text")))
     except Exception as e:  # noqa: BLE001
         respond(f"알람 처리 중 오류가 났어요: {slack_error(e)}")
 
 
 def slack_error(e: Exception) -> str:
-    """SlackApiError 면 'missing_scope' 같은 오류 이름만 꺼냅니다."""
+    """SlackApiError 면 'not_in_channel' 같은 오류 이름만 꺼내고, 고치는 방법을 덧붙입니다."""
     response = getattr(e, "response", None)
-    return response.get("error", str(e)) if response is not None else str(e)
+    error = response.get("error", str(e)) if response is not None else str(e)
+    if error in ("not_in_channel", "channel_not_found"):
+        error += " → 봇이 이 채널에 없어요. 채널에서 /invite @봇이름 으로 초대해 주세요."
+    return error
 
 
 MENTION = re.compile(r"<@[A-Z0-9]+>\s*")  # 슬랙은 @봇 을 <@U0123ABC> 로 보냅니다
@@ -86,7 +89,7 @@ def mention_event(event, say, client=None):
     if client is None:
         say(text=ask(question), thread_ts=thread)
     else:
-        say(text=ask(question, slack=(client, event.get("user"))), thread_ts=thread)
+        say(text=ask(question, slack=(client, event.get("user"), event.get("channel"))), thread_ts=thread)
 
 
 def main() -> int:
