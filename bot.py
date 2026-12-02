@@ -1,9 +1,15 @@
-"""4회차 정답: /stock + /briefing 두 명령에 답하는 슬랙 봇 (Socket Mode).
+"""5회차 실습: @멘션 자유 질문을 추가합니다. TODO(1)(2) 를 채우세요.  (/stock · /briefing 은 4회차 정답 그대로)
 
-/stock TSLA  → 2회차 주가 답장 (그대로)
-/briefing    → 오늘의 출근길 브리핑 (4회차 추가)
+/stock · /briefing 명령 + @멘션 자유 질문에 답하는 슬랙 봇 (Socket Mode).
+
+/stock TSLA            → 2회차 주가 답장 (그대로)
+/briefing              → 4회차 출근길 브리핑 (그대로)
+@봇 오늘 우산 필요해?   → 5회차 AI 답장 (스레드로)
 """
+import re
 import sys
+
+from app.agent import ask
 
 from app.briefing import build_briefing
 from app.config import get_env
@@ -32,6 +38,26 @@ def briefing_command(ack, respond, command):
     respond(build_briefing(symbols))  # 2. 아침 자동 발송과 같은 함수로 답장
 
 
+MENTION = re.compile(r"<@[A-Z0-9]+>\s*")  # 슬랙은 @봇 을 <@U0123ABC> 로 보냅니다
+
+
+def clean_question(text: str | None) -> str:
+    """'<@U0123ABC> 오늘 우산 필요해?' → '오늘 우산 필요해?'"""
+    return MENTION.sub("", text or "").strip()
+
+
+def mention_event(event, say):
+    """@봇 으로 부르면 AI 가 답합니다. (이벤트는 Bolt 가 ack 를 대신 해 줍니다)"""
+    # TODO(1): clean_question 으로 멘션 표시를 지운 질문을 만드세요.
+    question = clean_question(event.get("text"))
+    thread = event.get("thread_ts") or event.get("ts")   # 질문한 메시지의 스레드에 답장
+    if not question:
+        say(text="무엇이 궁금하세요? 예) @봇 오늘 우산 필요해?", thread_ts=thread)
+        return
+    # TODO(2): ask(question) 의 답을 say(text=..., thread_ts=thread) 로 한 번 답장하세요.
+    say(text=ask(question), thread_ts=thread)
+
+
 def main() -> int:
     """직접 실행할 때만 Slack에 연결합니다. 로컬 점검은 이 함수를 호출하지 않습니다."""
     from slack_bolt import App
@@ -51,6 +77,7 @@ def main() -> int:
         app = App(token=bot_token)
         app.command(stock_name)(stock_command)
         app.command(briefing_name)(briefing_command)
+        app.event("app_mention")(mention_event)
         SocketModeHandler(app, app_token).start()
     except RuntimeError as exc:
         # 오류 문구만 출력하고 토큰 값은 출력하지 않습니다.
