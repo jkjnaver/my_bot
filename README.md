@@ -47,9 +47,13 @@
 |---|---|
 | ![아침 자동 브리핑](docs/briefing.png) | ![AI 질문](docs/mention.png) |
 
-| `/alarm` 알람 등록 | `/route` 대중교통 길찾기 |
+| `/schedule` 일정 등록 (2시간·1시간·30분 전 알림) | `/alarm` 알람 등록 |
 |---|---|
-| ![알람 등록](docs/alarm.png) | ![길찾기](docs/route.png) |
+| ![일정 등록](docs/schedule.png) | ![알람 등록](docs/alarm.png) |
+
+| `/route` 대중교통 길찾기 |
+|---|
+| ![길찾기](docs/route.png) |
 
 ---
 
@@ -228,7 +232,7 @@ my_bot/
 ├── .github/workflows/
 │   └── briefing.yml          # GitHub Actions: 평일 06:30 자동 브리핑
 │
-├── docs/                     # README 실행 화면 캡처 (briefing, mention, alarm, route)
+├── docs/                     # README 실행 화면 캡처 (briefing, mention, schedule, alarm, route)
 │
 ├── samples/                  # 점검 스크립트가 쓰는 샘플 응답 (API 키 없이 테스트)
 │   ├── quote_TSLA.json
