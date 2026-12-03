@@ -178,6 +178,8 @@ def bus_error_reason(res) -> str:
     for name, help_text in BUS_AUTH_ERRORS.items():
         if name in text:
             return f"{help_text} ({name})"
+    if "등록되지 않은 서비스키" in text:      # 서울 버스 서버가 JSON 으로 보내는 키 미등록 오류
+        return BUS_AUTH_ERRORS["SERVICE_KEY_IS_NOT_REGISTERED_ERROR"] + " (등록되지 않은 서비스키)"
     found = BUS_ERROR_TAG.findall(text)
     detail = " / ".join(dict.fromkeys(f.strip() for f in found)) or text.strip()[:120] or "내용 없음"
     return f"HTTP {res.status_code}: {detail}"
