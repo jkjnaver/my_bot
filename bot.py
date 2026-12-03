@@ -7,6 +7,9 @@
 @봇 오늘 우산 필요해?           → 5회차 AI 답장 (스레드로)
 /schedule 내일 18:30 저녁 약속  → 6회차 일정 등록: 2시간·1시간·30분 전에 그 채널로 알림
 /alarm 07:30 기상               → 6회차 알람: 그 시각에 그 채널로 알림
+/route 강남역 → 판교역           → 7회차 대중교통 길찾기 (그 채널에 답장)
+/bus 146                        → 7회차 서울 버스 실시간 위치
+/subway 2호선  ·  /subway 강남   → 7회차 지하철 실시간 위치 · 역 도착 정보
 """
 import re
 import sys
@@ -17,6 +20,7 @@ from app.briefing import build_briefing
 from app.config import get_env
 from app.reminders import handle_command
 from app.stock import format_quote, get_quote
+from app.transit import handle_command as handle_transit
 
 
 def parse_symbols(text: str | None) -> list[str]:
@@ -57,6 +61,21 @@ def alarm_command(ack, respond, command, client):
         respond(handle_command(client, command["user_id"], command["channel_id"], "alarm", command.get("text")))
     except Exception as e:  # noqa: BLE001
         respond(f"알람 처리 중 오류가 났어요: {slack_error(e)}")
+
+
+def transit_command(ack, respond, command):
+    """/route · /bus · /subway : 길찾기와 실시간 위치. 명령 이름으로 어떤 기능인지 구분합니다. (7회차)"""
+    ack()  # 1. 3초 안에 수신 확인 (API 를 여러 번 불러서 3초보다 오래 걸릴 수 있어요)
+    kind = TRANSIT_KINDS.get(command.get("command"), "route")
+    try:
+        text = handle_transit(kind, command.get("text"))
+    except Exception as e:  # noqa: BLE001 - 어떤 오류든 슬랙에 알려 줍니다
+        text = f"조회 중 오류가 났어요: {e}"
+    # 2. in_channel → 명령을 친 채널(#test1)에 모두가 보이게 답장 (기본값은 나만 보이는 메시지)
+    respond(text=text, response_type="in_channel")
+
+
+TRANSIT_KINDS = {"/route": "route", "/bus": "bus", "/subway": "subway"}   # main() 에서 .env 이름으로 다시 채움
 
 
 def slack_error(e: Exception) -> str:
@@ -105,9 +124,12 @@ def main() -> int:
         briefing_name = get_env("SLACK_BRIEFING_COMMAND", "/briefing").strip()
         schedule_name = get_env("SLACK_SCHEDULE_COMMAND", "/schedule").strip()
         alarm_name = get_env("SLACK_ALARM_COMMAND", "/alarm").strip()
+        route_name = get_env("SLACK_ROUTE_COMMAND", "/route").strip()
+        bus_name = get_env("SLACK_BUS_COMMAND", "/bus").strip()
+        subway_name = get_env("SLACK_SUBWAY_COMMAND", "/subway").strip()
         if not bot_token.startswith("xoxb-") or not app_token.startswith("xapp-"):
             raise RuntimeError("두 Slack 토큰의 이름과 접두사(xoxb-, xapp-)를 확인하세요.")
-        for name in (stock_name, briefing_name, schedule_name, alarm_name):
+        for name in (stock_name, briefing_name, schedule_name, alarm_name, route_name, bus_name, subway_name):
             if not name.startswith("/") or len(name) < 2 or any(c.isspace() for c in name):
                 raise RuntimeError("명령어에는 /stock, /briefing 처럼 공백 없는 이름을 넣으세요.")
         app = App(token=bot_token)
@@ -115,6 +137,10 @@ def main() -> int:
         app.command(briefing_name)(briefing_command)
         app.command(schedule_name)(schedule_command)
         app.command(alarm_name)(alarm_command)
+        TRANSIT_KINDS.clear()
+        TRANSIT_KINDS.update({route_name: "route", bus_name: "bus", subway_name: "subway"})
+        for name in TRANSIT_KINDS:
+            app.command(name)(transit_command)
         app.event("app_mention")(mention_event)
         SocketModeHandler(app, app_token).start()
     except RuntimeError as exc:

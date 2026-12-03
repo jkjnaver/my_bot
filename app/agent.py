@@ -20,6 +20,7 @@ from app.config import get_env
 from app.fortune import get_fortune
 from app.reminders import KST as _KST, add_reminders
 from app.stock import get_quote
+from app.transit import bus_location, find_route, subway_location
 from app.weather import get_weather
 
 log = logging.getLogger(__name__)
@@ -80,6 +81,48 @@ REMINDER_TOOLS = [
 ]
 
 
+# ── 7회차: 길찾기 · 버스 · 지하철 도구 (슬랙 @멘션에서 씀) ──
+TRANSIT_TOOLS = [
+    {"type": "function", "function": {
+        "name": "find_route",
+        "description": "출발지에서 도착지까지 대중교통(버스·지하철) 길찾기. 소요 시간, 요금, 환승, 타는 노선을 돌려준다.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "origin": {"type": "string", "description": "출발지 이름. 예: 강남역, 서울시청, 코엑스"},
+                "destination": {"type": "string", "description": "도착지 이름. 예: 판교역, 인천공항 제1터미널"},
+            },
+            "required": ["origin", "destination"],
+        },
+    }},
+    {"type": "function", "function": {
+        "name": "get_bus_location",
+        "description": "서울 시내버스 한 노선의 실시간 차량 위치(지금 어느 정류소에 있는지). 서울 버스만 된다.",
+        "parameters": {
+            "type": "object",
+            "properties": {"bus_number": {"type": "string", "description": "버스 번호. 예: 146, 472, 7016"}},
+            "required": ["bus_number"],
+        },
+    }},
+    {"type": "function", "function": {
+        "name": "get_subway_location",
+        "description": "서울 지하철 실시간 정보. 호선을 주면 열차들이 지금 어느 역에 있는지, "
+                       "역 이름을 주면 그 역에 몇 분 뒤 열차가 오는지 알려준다.",
+        "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string",
+                                     "description": "호선 또는 역 이름. 예: '2호선', '강남', '강남 2호선'"}},
+            "required": ["query"],
+        },
+    }},
+]
+TRANSIT_FUNCS = {
+    "find_route": lambda args: {"result": find_route(str(args.get("origin", "")), str(args.get("destination", "")))},
+    "get_bus_location": lambda args: {"result": bus_location(str(args.get("bus_number", "")))},
+    "get_subway_location": lambda args: {"result": subway_location(str(args.get("query", "")))},
+}
+
+
 def reminder_funcs(slack) -> dict:
     """slack=(client, user_id, channel) 을 기억하는 일정 · 알람 도구 함수들."""
     client, user_id, channel = slack
@@ -111,6 +154,8 @@ def system_prompt() -> str:
             "날씨 · 주가 · 운세 질문은 반드시 도구를 불러서 확인한 뒤 답해.\n"
             "약속 · 일정 등록은 add_schedule, 알람 · '몇 분 뒤 알려줘' 는 add_alarm 도구를 써. "
             "'내일 저녁 7시' 처럼 말하면 위 날짜 기준으로 YYYY-MM-DD HH:MM 으로 바꿔서 넘겨.\n"
+            "길찾기는 find_route, 버스 위치는 get_bus_location, 지하철 위치 · 도착은 get_subway_location 도구를 써. "
+            "이 도구들의 결과(result)는 이미 슬랙용으로 다듬어진 글이니 줄이지 말고 그대로 보여 준 뒤 한 줄만 덧붙여.\n"
             "도구 결과에 없는 숫자는 절대 지어내지 마. 도구가 실패하면 모른다고 말해.\n"
             "답은 한국어로 2~3문장, 핵심 숫자를 포함해서 친절하게.")
 
@@ -173,10 +218,11 @@ def run_tool(name: str, arguments: str | None, funcs: dict | None = None) -> str
 
 def ask(question: str, max_steps: int = 3, slack=None) -> str:
     """자유 질문 하나에 답합니다. 필요하면 도구를 여러 번 부를 수 있어요.
-    slack=(client, user_id, channel) 을 넘기면 일정 · 알람 도구도 쓸 수 있어요. (6회차)"""
+    slack=(client, user_id, channel) 을 넘기면 일정 · 알람 도구(6회차)와 길찾기 · 버스 · 지하철 도구(7회차)도 쓸 수 있어요."""
     tools, funcs = TOOLS, TOOL_FUNCS
     if slack is not None:
-        tools, funcs = TOOLS + REMINDER_TOOLS, {**TOOL_FUNCS, **reminder_funcs(slack)}
+        tools = TOOLS + REMINDER_TOOLS + TRANSIT_TOOLS                      # 7회차: 길찾기 · 버스 · 지하철 추가
+        funcs = {**TOOL_FUNCS, **reminder_funcs(slack), **TRANSIT_FUNCS}
     messages = [{"role": "system", "content": system_prompt()},
                 {"role": "user", "content": question}]
     for _ in range(max_steps):                         # 무한 반복 방지
