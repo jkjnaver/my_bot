@@ -5,7 +5,7 @@
 
 | 항목 | 내용 |
 |---|---|
-| 개발자 | [@jkjnaver](https://github.com/jkjnaver) |
+| 개발자 | [정광진](https://github.com/jkjnaver) |
 | 과정 | ROKEY 12기 파이썬 심화 보충반 프로젝트 |
 | 개발 기간 | 2026.11.23 ~ 2026.12.04 |
 | 성격 | 학습용 프로젝트 |
