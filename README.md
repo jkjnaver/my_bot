@@ -41,15 +41,15 @@
 
 ## 0. 실행 화면
 
-<!-- TODO: 슬랙 화면을 캡처해서 docs 폴더에 넣고, 아래 표의 주석 표시를 지워 이미지가 보이게 해 주세요. -->
+실제 슬랙에서 동작한 화면입니다.
 
-| 아침 자동 브리핑 | `@봇` AI 질문 |
+| 아침 자동 브리핑 (GitHub Actions) | `@봇` AI 질문 (스레드 답장) |
 |---|---|
-| <!-- ![아침 브리핑](docs/briefing.png) --> (캡처 예정) | <!-- ![AI 질문](docs/mention.png) --> (캡처 예정) |
+| ![아침 자동 브리핑](docs/briefing.png) | ![AI 질문](docs/mention.png) |
 
-| `/schedule` 일정 알림 | `/route` 길찾기 |
+| `/alarm` 알람 등록 | `/route` 대중교통 길찾기 |
 |---|---|
-| <!-- ![일정 알림](docs/schedule.png) --> (캡처 예정) | <!-- ![길찾기](docs/route.png) --> (캡처 예정) |
+| ![알람 등록](docs/alarm.png) | ![길찾기](docs/route.png) |
 
 ---
 
@@ -227,6 +227,8 @@ my_bot/
 │
 ├── .github/workflows/
 │   └── briefing.yml          # GitHub Actions: 평일 06:30 자동 브리핑
+│
+├── docs/                     # README 실행 화면 캡처 (briefing, mention, alarm, route)
 │
 ├── samples/                  # 점검 스크립트가 쓰는 샘플 응답 (API 키 없이 테스트)
 │   ├── quote_TSLA.json
