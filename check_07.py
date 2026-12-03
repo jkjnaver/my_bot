@@ -153,6 +153,20 @@ def mission_bus():
                                                                                      "headerMsg": "인증 실패"}})):
         out = t.handle_command("bus", "146")
     check("키 오류 → 멈추지 않고 안내", "인증 실패" in out, out)
+    xml = ("<OpenAPI_ServiceResponse><cmmMsgHeader><errMsg>SERVICE ERROR</errMsg>"
+           "<returnAuthMsg>SERVICE_KEY_IS_NOT_REGISTERED_ERROR</returnAuthMsg></cmmMsgHeader></OpenAPI_ServiceResponse>")
+
+    class XmlResponse(FakeResponse):
+        def __init__(self):
+            super().__init__({}, 401)
+            self.text = xml
+
+        def json(self):
+            raise ValueError("not json")
+
+    with patch.object(t.requests, "get", lambda *a, **k: XmlResponse()):
+        out = t.handle_command("bus", "146")
+    check("HTTP 401 + 키 미등록(XML) → 활용신청 안내", "활용신청" in out and "NOT_REGISTERED" in out, out)
 
 
 def mission_subway():

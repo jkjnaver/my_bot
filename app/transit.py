@@ -161,21 +161,45 @@ def bus_key() -> str:
     return os.getenv("SEOUL_BUS_KEY") or get_env("KMA_SERVICE_KEY")
 
 
+BUS_AUTH_ERRORS = {   # 공공데이터포털이 키 문제일 때 보내는 오류 이름 → 쉬운 설명
+    "SERVICE_KEY_IS_NOT_REGISTERED_ERROR": "이 API 에 키가 아직 등록되지 않았어요. 공공데이터포털에서 "
+                                           "'서울특별시_노선정보조회 서비스'와 '서울특별시_버스위치정보조회 서비스' 를 "
+                                           "둘 다 활용신청했는지 확인하세요. 신청 직후라면 1~2시간 뒤에 다시 해 보세요.",
+    "SERVICE_ACCESS_DENIED_ERROR": "이 API 를 쓸 권한이 없어요. 두 버스 API 활용신청 상태(승인)를 확인하세요.",
+    "LIMITED_NUMBER_OF_SERVICE_REQUESTS_EXCEEDS_ERROR": "오늘 호출 한도(개발계정 하루 1,000건)를 넘었어요. 내일 다시 해 보세요.",
+    "NO_OPENAPI_SERVICE_ERROR": "주소(URL)가 없는 API 라고 해요. app/transit.py 의 BUS_..._URL 을 확인하세요.",
+}
+BUS_ERROR_TAG = re.compile(r"<(?:returnAuthMsg|errMsg|headerMsg)>([^<]+)<")
+
+
+def bus_error_reason(res) -> str:
+    """버스 API 오류 응답에서 이유를 꺼냅니다. (오류는 JSON 이 아니라 XML 로 오는 경우가 많아요)"""
+    text = res.text or ""
+    for name, help_text in BUS_AUTH_ERRORS.items():
+        if name in text:
+            return f"{help_text} ({name})"
+    found = BUS_ERROR_TAG.findall(text)
+    detail = " / ".join(dict.fromkeys(f.strip() for f in found)) or text.strip()[:120] or "내용 없음"
+    return f"HTTP {res.status_code}: {detail}"
+
+
 def bus_get(url: str, params: dict) -> list[dict]:
     """서울 버스 API 호출 → itemList (없으면 빈 리스트)."""
     try:
         res = requests.get(url, params={"serviceKey": bus_key(), "resultType": "json", **params}, timeout=10)
-        res.raise_for_status()
-        data = res.json()
     except requests.RequestException as e:
-        raise TransitError(f"서울 버스 서버에 연결하지 못했어요 ({type(e).__name__}).") from e
-    except ValueError as e:            # 키 오류 · 미신청이면 JSON 대신 XML/글자가 옵니다
-        raise TransitError("버스 API 가 키를 거절했어요. 공공데이터포털에서 '서울특별시_노선정보조회'와 "
-                           "'서울특별시_버스위치정보조회' 를 활용신청했는지, 키(Decoding)가 맞는지 확인하세요.") from e
+        raise TransitError(f"서울 버스 서버에 연결하지 못했어요 ({type(e).__name__}: {e}).") from e
+    log.info("버스 API %s → HTTP %s", url.rsplit("/", 1)[-1], res.status_code)
+    if res.status_code >= 400:         # 4xx · 5xx: 이유를 응답 본문에서 꺼내 보여 줍니다
+        raise TransitError(bus_error_reason(res))
+    try:
+        data = res.json()
+    except ValueError as e:            # 키 오류 · 미신청이면 JSON 대신 XML 이 옵니다
+        raise TransitError(bus_error_reason(res)) from e
     header = data.get("msgHeader") or {}
     code = str(header.get("headerCd", ""))
     if code not in ("0", "4"):         # 0 정상, 4 결과 없음
-        raise TransitError(f"버스 API 오류: {header.get('headerMsg', code)} "
+        raise TransitError(f"버스 API 오류 {code}: {header.get('headerMsg', '')} "
                            "(활용신청 직후라면 1~2시간 뒤에 다시 해 보세요)")
     return (data.get("msgBody") or {}).get("itemList") or []
 
