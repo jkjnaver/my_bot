@@ -312,7 +312,7 @@ cp .env.example .env
 | `LLM_BASE_URL` | | LLM API 주소 | `https://generativelanguage.googleapis.com/v1beta/openai/` |
 | `LLM_MODEL` | | 사용할 모델 이름 | `gemini-3.5-flash-lite` |
 | `KAKAO_REST_API_KEY` | ✅ (/route) | 카카오 REST API 키 | – |
-| `SEOUL_BUS_KEY` | | 서울 버스 인증키 (비우면 `KMA_SERVICE_KEY` 사용) | – |
+| `SEOUL_BUS_KEY` | ✅ (/bus) | 서울 버스 인증키 (비우면 `KMA_SERVICE_KEY` 사용) | – |
 | `SEOUL_SUBWAY_KEY` | ✅ (/subway) | 서울 열린데이터광장 인증키 | – |
 | `SLACK_STOCK_COMMAND` 외 6개 | | 슬래시 명령 이름을 바꾸고 싶을 때만 (아래 참고) | `/stock` 등 |
 
