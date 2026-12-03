@@ -9,3 +9,7 @@ samples/my_forcast_*.json
 03차시_데이터처리/
 04차시_브리핑봇/
 05차시_AI봇/
+
+# 8회차: 일정 · 알람 기록장 (개인 일정이라 GitHub 에 올리지 않음)
+reminder_history.json
+
