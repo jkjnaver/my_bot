@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -16,6 +17,9 @@ os.environ.setdefault("GEMINI_API_KEY", "test-key")
 logging.disable(logging.CRITICAL)
 
 from app import reminders as r  # noqa: E402
+
+if hasattr(r, "HISTORY_FILE"):                        # 8회차 기록장이 있으면 → 내 진짜 기록 대신 임시 파일에 저장
+    r.HISTORY_FILE = Path(tempfile.mkdtemp()) / "history_test.json"
 
 KST = r.KST
 NOW = datetime(2026, 12, 2, 14, 0, tzinfo=KST)        # 기준 시각: 2026-12-02(수) 14:00

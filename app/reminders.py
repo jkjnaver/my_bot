@@ -11,14 +11,17 @@
 /alarm 30분 후 빨래 꺼내기              → 지금부터 30분 뒤 알림
 /schedule 목록                          → 예약된 알림 보기
 /schedule 취소 a1b2                     → #a1b2 묶음의 알림 모두 취소
+/schedule 기록                          → 지금까지 등록한 일정 · 알람 전체 (지난 것 · 취소한 것 포함)  ← 8회차
 
 실행해 보기 (슬랙 없이 시간 해석만):  python -m app.reminders "내일 오후 6시 반 저녁 약속"
 """
+import json
 import logging
 import re
 import secrets
 import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 log = logging.getLogger(__name__)
 KST = timezone(timedelta(hours=9))               # 한국 시간 (UTC+9). 슬랙은 '유닉스 시간(초)' 으로 받습니다.
@@ -28,6 +31,9 @@ MIN_LEAD = timedelta(seconds=30)                 # 너무 임박한 알림은 �
 MAX_AHEAD = timedelta(days=120)                  # 슬랙 예약 메시지는 120일 뒤까지만 가능
 WEEKDAYS = "월화수목금토일"
 GROUP_ID = re.compile(r"`#([0-9a-f]{4})`")       # 알림 메시지 끝에 붙이는 묶음 번호  예) `#a1b2`
+# 8회차: 등록한 일정 · 알람을 적어 두는 '기록장' 파일 (my_bot 폴더 바로 아래). 개인 일정이라 .gitignore 에 등록!
+HISTORY_FILE = Path(__file__).resolve().parent.parent / "reminder_history.json"
+HISTORY_LIMIT = 15                               # 기록 보기에서 '지난 것' 은 최근 15개까지만
 
 
 # ─────────────────────────── 1. 글자 → 시각 (KST) ───────────────────────────
@@ -165,6 +171,7 @@ def add_reminders(client, user_id: str, channel: str, kind: str, when: datetime,
         client.chat_scheduleMessage(channel=channel, post_at=int(post_at.timestamp()), text=text)
         done.append(f"{post_at:%H:%M}")
     log.info("%s 예약: #%s %s (%d개)", label, gid, fmt(when), len(done))
+    save_history(user_id, channel, kind, gid, when, title)   # 8회차: 기록장에도 적어 둠
 
     head = f"✅ {label} 등록 완료 `#{gid}`\n> {title or '(메모 없음)'}\n> {fmt(when)}\n"
     if kind == "schedule":
@@ -215,27 +222,112 @@ def cancel_reminders(client, user_id: str, channel: str, gid: str) -> str:
             deleted += 1
         except Exception as e:  # noqa: BLE001 - 1분 안에 보내질 알림은 슬랙이 취소를 거절합니다
             log.warning("취소 실패 %s: %s", item["id"], e)
+    if deleted:
+        mark_canceled(user_id, gid)              # 8회차: 기록장에 '취소' 표시 (기록은 지우지 않음)
     msg = f"🗑️ `#{gid}` 알림 {deleted}개를 취소했어요."
     if deleted < len(targets):
         msg += f" ({len(targets) - deleted}개는 1분 안에 보내질 예정이라 취소하지 못했어요)"
     return msg
 
 
-# ─────────────────────────── 4. 슬래시 명령 한 줄 처리 ───────────────────────────
+# ─────────────── 4. [8회차] 기록장: 등록한 일정 · 알람을 JSON 파일에 남기고 다시 보기 ───────────────
+# 왜 필요할까?  슬랙의 '예약 목록'(chat.scheduledMessages.list)은 '아직 안 보낸' 알림만 알려 줘요.
+#              이미 보낸 알림 · 취소한 알림은 슬랙 목록에서 사라지므로, 봇이 직접 적어 둬야 나중에 볼 수 있어요.
+def load_history() -> list[dict]:
+    """기록장 파일을 읽어서 리스트로 돌려줘요. 파일이 없거나 깨져 있으면 빈 리스트."""
+    try:
+        return json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except (ValueError, OSError) as e:
+        log.warning("기록 파일을 읽지 못했어요 (%s): %s", HISTORY_FILE, e)
+        return []
+
+
+def write_history(records: list[dict]) -> None:
+    # ensure_ascii=False → 한글이 \uXXXX 대신 그대로 저장돼서 메모장으로 열어도 읽을 수 있어요
+    HISTORY_FILE.write_text(json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def save_history(user_id: str, channel: str, kind: str, gid: str, when: datetime, title: str) -> None:
+    """일정 · 알람을 하나 등록할 때마다 한 줄(dict) 추가."""
+    records = load_history()
+    records.append({
+        "id": gid,                                # 묶음 번호 (예: a1b2)
+        "kind": kind,                             # 'schedule' 또는 'alarm'
+        "user": user_id,                          # 누가 등록했는지 (내 기록만 보여 주려고)
+        "channel": channel,                       # 어느 채널에서 등록했는지
+        "title": title,
+        "when": when.isoformat(),                 # 일정 · 알람 시각 '2026-12-04T18:30:00+09:00'
+        "created": now_kst().isoformat(timespec="seconds"),
+        "canceled": False,
+    })
+    try:
+        write_history(records)
+    except OSError as e:                          # 기록을 못 남겨도 알림 예약은 이미 됐으니 멈추지 않아요
+        log.warning("기록 저장 실패: %s", e)
+
+
+def mark_canceled(user_id: str, gid: str) -> None:
+    records = load_history()
+    for rec in records:
+        if rec.get("id") == gid and rec.get("user") == user_id:
+            rec["canceled"] = True
+    try:
+        write_history(records)
+    except OSError as e:
+        log.warning("기록 저장 실패: %s", e)
+
+
+def history_text(user_id: str, period: str = "전체", now: datetime | None = None) -> str:
+    """내가 등록했던 일정 · 알람을 '다가오는 것' 과 '지난 것' 으로 나눠 보여 줘요.
+    period: '전체' / '예정'(다가오는 것만) / '지난'(지난 것 · 취소한 것만)"""
+    now = now or now_kst()
+    mine = [r for r in load_history() if r.get("user") == user_id]
+    if not mine:
+        return "아직 기록된 일정 · 알람이 없어요. (`/schedule` · `/alarm` 으로 등록한 것부터 기록돼요)"
+
+    upcoming, past = [], []
+    for rec in mine:
+        when = datetime.fromisoformat(rec["when"])
+        if rec.get("canceled"):
+            state = "🗑️ 취소함"
+        elif when > now:
+            state = "⏳ 예정"
+        else:
+            state = "✔️ 지남"
+        icon = "📅" if rec.get("kind") == "schedule" else "⏰"
+        line = f"{icon} `#{rec['id']}` *{rec.get('title') or '(메모 없음)'}*  {fmt(when)}  {state}  <#{rec['channel']}>"
+        (upcoming if state == "⏳ 예정" else past).append((when, line))
+
+    upcoming.sort()                               # 다가오는 것: 가까운 순
+    past.sort(reverse=True)                       # 지난 것: 최근 순
+    parts = [f"📒 내가 등록한 일정 · 알람 기록 (모두 {len(mine)}개)"]
+    if period in ("전체", "예정"):
+        parts.append("*다가오는 것*")
+        parts += [line for _, line in upcoming] or ["(없음)"]
+    if period in ("전체", "지난"):
+        parts.append(f"*지난 것 · 취소한 것* (최근 {HISTORY_LIMIT}개까지)")
+        parts += [line for _, line in past[:HISTORY_LIMIT]] or ["(없음)"]
+    return "\n".join(parts)
+
+
+# ─────────────────────────── 5. 슬래시 명령 한 줄 처리 ───────────────────────────
 HELP = {
     "schedule": ("사용법\n"
                  "• `/schedule 내일 18:30 강남역 저녁 약속` → 2시간·1시간·30분 전에 이 채널로 알림\n"
                  "• `/schedule 12/24 오후 7시 크리스마스 파티`  • `/schedule 2026-12-31 23:00 카운트다운`\n"
-                 "• `/schedule 목록`   • `/schedule 취소 a1b2`"),
+                 "• `/schedule 목록`   • `/schedule 취소 a1b2`\n"
+                 "• `/schedule 기록` → 지난 것 · 취소한 것까지 모두 (`기록 지난`, `기록 예정` 도 돼요)"),
     "alarm": ("사용법\n"
               "• `/alarm 07:30 기상` → 그 시각에 이 채널로 알림 (지난 시각이면 내일)\n"
               "• `/alarm 30분 후 빨래 꺼내기`   • `/alarm 내일 오전 9시 회의 자료 보내기`\n"
-              "• `/alarm 목록`   • `/alarm 취소 a1b2`"),
+              "• `/alarm 목록`   • `/alarm 취소 a1b2`   • `/alarm 기록`"),
 }
 
 
 def handle_command(client, user_id: str, channel: str, kind: str, text: str | None) -> str:
-    """/schedule · /alarm 에 들어온 글자를 보고 등록 / 목록 / 취소 중 하나를 실행합니다."""
+    """/schedule · /alarm 에 들어온 글자를 보고 등록 / 목록 / 취소 / 기록 중 하나를 실행합니다."""
     text = (text or "").strip()
     first, _, rest = text.partition(" ")
     if first in ("", "도움말", "help"):
@@ -244,6 +336,9 @@ def handle_command(client, user_id: str, channel: str, kind: str, text: str | No
         return list_reminders(client, user_id, channel)
     if first in ("취소", "cancel"):
         return cancel_reminders(client, user_id, channel, rest)
+    if first in ("기록", "history"):              # 8회차: /schedule 기록  ·  /schedule 기록 지난
+        period = rest.strip() if rest.strip() in ("예정", "지난") else "전체"
+        return history_text(user_id, period)
     parsed = parse_when(text)
     if parsed is None:
         return "날짜 · 시간을 알아듣지 못했어요.\n" + HELP[kind]

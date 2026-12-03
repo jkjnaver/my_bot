@@ -18,7 +18,7 @@ import requests
 
 from app.config import get_env
 from app.fortune import get_fortune
-from app.reminders import KST as _KST, add_reminders
+from app.reminders import KST as _KST, add_reminders, history_text
 from app.stock import get_quote
 from app.transit import bus_location, find_route, subway_location
 from app.weather import get_weather
@@ -78,6 +78,19 @@ REMINDER_TOOLS = [
             "required": ["datetime"],
         },
     }},
+    # 8회차: 지금까지 등록한 일정 · 알람 기록 보기
+    {"type": "function", "function": {
+        "name": "get_reminder_history",
+        "description": "사용자가 지금까지 등록했던 일정 · 알람 기록을 돌려준다. 이미 지난 것, 취소한 것, 다가오는 것을 모두 포함한다. "
+                       "'내 일정 알려줘', '전에 무슨 알람 맞췄었지?' 같은 질문에 쓴다.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "period": {"type": "string", "enum": ["전체", "예정", "지난"],
+                           "description": "전체: 모두, 예정: 다가오는 것만, 지난: 이미 지났거나 취소한 것만"},
+            },
+        },
+    }},
 ]
 
 
@@ -135,6 +148,7 @@ def reminder_funcs(slack) -> dict:
                                                               str(args.get("title", "")))},
         "add_alarm": lambda args: {"result": add_reminders(client, user_id, channel, "alarm", when(args),
                                                            str(args.get("memo", "")))},
+        "get_reminder_history": lambda args: {"result": history_text(user_id, str(args.get("period") or "전체"))},
     }
 
 
@@ -153,7 +167,8 @@ def system_prompt() -> str:
     return ("너는 슬랙의 출근길 브리핑 봇이야. 오늘은 " + today + "이고 지금은 " + now.strftime("%H:%M") + " (한국 시간)이야.\n"
             "날씨 · 주가 · 운세 질문은 반드시 도구를 불러서 확인한 뒤 답해.\n"
             "약속 · 일정 등록은 add_schedule, 알람 · '몇 분 뒤 알려줘' 는 add_alarm 도구를 써. "
-            "'내일 저녁 7시' 처럼 말하면 위 날짜 기준으로 YYYY-MM-DD HH:MM 으로 바꿔서 넘겨.\n"
+            "'내일 저녁 7시' 처럼 말하면 위 날짜 기준으로 YYYY-MM-DD HH:MM 으로 바꿔서 넘겨. "
+            "전에 등록한 일정 · 알람이 뭐였는지 물으면 get_reminder_history 도구를 써.\n"
             "길찾기는 find_route, 버스 위치는 get_bus_location, 지하철 위치 · 도착은 get_subway_location 도구를 써. "
             "이 도구들의 결과(result)는 이미 슬랙용으로 다듬어진 글이니 줄이지 말고 그대로 보여 준 뒤 한 줄만 덧붙여.\n"
             "도구 결과에 없는 숫자는 절대 지어내지 마. 도구가 실패하면 모른다고 말해.\n"
